@@ -78,46 +78,107 @@ def build_prompt(user_msg):
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bro</title>
+<title>Bro - from-scratch AI</title>
 <style>
-body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0;
 margin:0;display:flex;flex-direction:column;height:100vh}
-h1{font-size:1.1rem;padding:1rem;margin:0;background:#1e293b}
-#log{flex:1;overflow-y:auto;padding:1rem}
-.msg{margin:.5rem 0;padding:.6rem 1rem;border-radius:10px;max-width:80%}
-.you{background:#2563eb;margin-left:auto}
-.bot{background:#334155}
-form{display:flex;gap:.5rem;padding:1rem;background:#1e293b}
-input{flex:1;padding:.7rem;border-radius:8px;border:0;background:#0f172a;
-color:#e2e8f0;font-size:1rem}
-button{padding:.7rem 1.2rem;border:0;border-radius:8px;background:#2563eb;
+header{background:#111a2e;border-bottom:1px solid #1e293b;padding:.9rem 1.2rem;
+display:flex;align-items:center;gap:.8rem}
+.avatar{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#2563eb,#7c3aed);
+display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.2rem}
+header h1{font-size:1.15rem;margin:0}
+header p{margin:0;font-size:.8rem;color:#94a3b8}
+#log{flex:1;overflow-y:auto;padding:1.2rem;display:flex;flex-direction:column;gap:.9rem}
+.row{display:flex;gap:.6rem;align-items:flex-end;max-width:85%}
+.row.you{align-self:flex-end;flex-direction:row-reverse}
+.bubble{padding:.7rem 1rem;border-radius:16px;line-height:1.45;white-space:pre-wrap;
+word-wrap:break-word;font-size:.95rem}
+.row.you .bubble{background:#2563eb;border-bottom-right-radius:4px}
+.row.bot .bubble{background:#1e293b;border-bottom-left-radius:4px}
+.bub-avatar{width:30px;height:30px;border-radius:9px;font-size:.85rem;font-weight:700;
+display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.row.bot .bub-avatar{background:#334155}
+.row.you .bub-avatar{background:#1d4ed8}
+.typing .bubble{display:flex;gap:5px;align-items:center;padding:.9rem 1rem}
+.typing .dot{width:7px;height:7px;border-radius:50%;background:#64748b;
+animation:blink 1.2s infinite}
+.typing .dot:nth-child(2){animation-delay:.2s}
+.typing .dot:nth-child(3){animation-delay:.4s}
+@keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}
+#chips{display:flex;gap:.5rem;flex-wrap:wrap;padding:0 1.2rem .6rem}
+.chip{background:#16223a;border:1px solid #253352;color:#94a3b8;border-radius:999px;
+padding:.4rem .8rem;font-size:.8rem;cursor:pointer}
+.chip:hover{color:#e2e8f0;border-color:#3b82f6}
+form{display:flex;gap:.6rem;padding:.9rem 1.2rem 1.1rem;background:#111a2e;
+border-top:1px solid #1e293b}
+input{flex:1;padding:.8rem 1rem;border-radius:12px;border:1px solid #253352;
+background:#0b1120;color:#e2e8f0;font-size:1rem;outline:none}
+input:focus{border-color:#3b82f6}
+button{padding:.8rem 1.4rem;border:0;border-radius:12px;background:#2563eb;
 color:#fff;font-size:1rem;cursor:pointer}
-button:disabled{opacity:.5}
+button:hover{background:#1d4ed8}
+button:disabled{opacity:.45;cursor:default}
+footer{text-align:center;font-size:.72rem;color:#475569;padding:.4rem}
+@media(max-width:600px){.row{max-width:95%}}
 </style></head><body>
-<h1>Bro - 10M-param numpy transformer, trained 24/7 to 1M steps</h1>
+<header>
+  <div class="avatar">B</div>
+  <div><h1>Bro</h1>
+  <p>10M-param transformer built from scratch &middot; trained 24/7 to 1,000,000 steps &middot; searches the web</p></div>
+</header>
 <div id="log"></div>
-<form id="f"><input id="m" placeholder="Ask me something..." autocomplete="off"
+<div id="chips">
+  <button class="chip">Who wrote Hamlet?</button>
+  <button class="chip">How tall is Mount Everest?</button>
+  <button class="chip">Latest black hole news</button>
+  <button class="chip">What is quantum computing?</button>
+</div>
+<form id="f"><input id="m" placeholder="Ask me anything..." autocomplete="off"
 autofocus><button id="b">Send</button></form>
+<footer>Answers start rough and improve as training progresses &middot; can search Wikipedia, Wikidata, YouTube, Phys.org and the web</footer>
 <script>
 const log=document.getElementById("log"),f=document.getElementById("f"),
-m=document.getElementById("m"),b=document.getElementById("b");
-function add(t,cls){const d=document.createElement("div");d.className="msg "+cls;
-d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
-f.onsubmit=async e=>{e.preventDefault();const q=m.value.trim();if(!q)return;
-add(q,"you");m.value="";b.disabled=true;
-const wait=add("Thinking...","bot");
-try{const r=await fetch("/chat",{method:"POST",
-headers:{"Content-Type":"application/json"},
-body:JSON.stringify({message:q})});
-const j=await r.json();wait.textContent=j.reply||j.error||"(empty response)";}
-catch(err){wait.textContent="Connection error: "+err;}
-b.disabled=false;m.focus();};
+m=document.getElementById("m"),b=document.getElementById("b"),
+chips=document.getElementById("chips");
+function add(text,cls,withAvatar){
+  const row=document.createElement("div");row.className="row "+cls;
+  if(withAvatar){const av=document.createElement("div");av.className="bub-avatar";
+  av.textContent=cls==="you"?"You":"B";row.appendChild(av);}
+  const d=document.createElement("div");d.className="bubble";d.textContent=text;
+  row.appendChild(d);log.appendChild(row);log.scrollTop=log.scrollHeight;return d}
+function thinking(){
+  const row=document.createElement("div");row.className="row bot typing";
+  const av=document.createElement("div");av.className="bub-avatar";av.textContent="B";
+  const d=document.createElement("div");d.className="bubble";
+  for(let i=0;i<3;i++){const dot=document.createElement("span");dot.className="dot";d.appendChild(dot);}
+  row.appendChild(av);row.appendChild(d);log.appendChild(row);
+  log.scrollTop=log.scrollHeight;return row}
+async function send(q){
+  if(!q||b.disabled)return;
+  add(q,"you",true);m.value="";
+  b.disabled=true;m.disabled=true;chips.style.display="none";
+  const wait=thinking();
+  try{const r=await fetch("/chat",{method:"POST",
+  headers:{"Content-Type":"application/json"},
+  body:JSON.stringify({message:q})});
+  const j=await r.json();
+  wait.remove();add(j.reply||j.error||"(empty response)","bot",true);}
+  catch(err){wait.remove();add("Connection error: "+err,"bot",true);}
+  b.disabled=false;m.disabled=false;m.focus();}
+f.onsubmit=e=>{e.preventDefault();send(m.value.trim());};
+document.querySelectorAll(".chip").forEach(c=>c.onclick=()=>send(c.textContent));
 </script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="application/json"):
-        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        if isinstance(body, bytes):
+            raw = body
+        elif isinstance(body, str):
+            raw = body.encode("utf-8")
+        else:
+            raw = json.dumps(body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
