@@ -79,6 +79,25 @@ def count_params(params):
     return int(sum(v.size for v in params.values()))
 
 
+def save_optimizer_state(path, optimizer):
+    arrays = {}
+    for k in optimizer.m:
+        arrays["m::" + k] = optimizer.m[k]
+        arrays["v::" + k] = optimizer.v[k]
+    np.savez_compressed(str(path) + ".adam.npz", **arrays)
+
+
+def load_optimizer_state(path, optimizer):
+    state_path = Path(str(path) + ".adam.npz")
+    if not state_path.exists():
+        return False
+    with np.load(state_path) as z:
+        for k in optimizer.m:
+            optimizer.m[k] = z["m::" + k].astype(optimizer.m[k].dtype)
+            optimizer.v[k] = z["v::" + k].astype(optimizer.v[k].dtype)
+    return True
+
+
 def train(corpus_pattern, out_path, steps, d_model=320, n_layers=8,
           n_heads=8, batch_size=4, lr=3e-4, seed=0, log_every=50):
     files = corpus_files(corpus_pattern)
@@ -118,6 +137,11 @@ def train(corpus_pattern, out_path, steps, d_model=320, n_layers=8,
     model.params = {k: v.astype(np.float32) for k, v in model.params.items()}
     optimizer.m = {k: v.astype(np.float32) for k, v in optimizer.m.items()}
     optimizer.v = {k: v.astype(np.float32) for k, v in optimizer.v.items()}
+    if start_step > 0:
+        if load_optimizer_state(out, optimizer):
+            print("loaded adam momentum state from previous chunk")
+        else:
+            print("no adam state found - starting moments fresh")
 
     for step in range(1, steps + 1):
         x, y = corpus.batch(batch_size)
@@ -130,6 +154,7 @@ def train(corpus_pattern, out_path, steps, d_model=320, n_layers=8,
 
     out.parent.mkdir(parents=True, exist_ok=True)
     model.save(str(out), tokenizer)
+    save_optimizer_state(out, optimizer)
     info_path = out.with_name(out.name + ".json")
     info = json.loads(info_path.read_text())
     info["steps_done"] = start_step + steps
