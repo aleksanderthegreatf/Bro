@@ -53,6 +53,7 @@ jobs:
           echo "Bro training progress at start: $DONE / $TARGET steps"
 
           if [ "$DONE" -lt "$TARGET" ]; then
+            mkdir -p checkpoints
             REL=$(curl -s -H "Authorization: Bearer $TOKEN" \
               "https://api.github.com/repos/$REPO/releases/tags/training")
             ADAM_ID=$(echo "$REL" | python3 -c "import json,sys;d=json.load(sys.stdin);print(next((a['id'] for a in d.get('assets',[]) if a['name']=='bro_v1.adam.npz'),''))")
