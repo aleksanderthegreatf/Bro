@@ -5,11 +5,15 @@ On boot it downloads the live checkpoint from the repo's `training` release
 """
 import json
 import os
+import sys
 import urllib.request
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "src"))
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 

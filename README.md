@@ -29,7 +29,7 @@ downloads the live checkpoint from the `training` release (falls back to a
 fresh model if none exists yet).
 
 - **Build command:** `pip install numpy`
-- **Start command:** `python serve.py`
+- **Start command:** `python serve.py` (adds `src/` to its own path — no env vars needed)
 - Runtime: Python 3.12, port from `PORT` env var
 
 ## Training
