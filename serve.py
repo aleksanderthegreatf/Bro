@@ -124,6 +124,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "use POST /chat"})
         try:
             length = int(self.headers.get("Content-Length", 0))
+            if length > 16384:
+                return self._send(413, {"error": "message too large"})
             message = json.loads(self.rfile.read(length)).get("message", "")
             reply = ask(model, tok, str(message), max_tool_calls=2)
             self._send(200, {"reply": reply})
