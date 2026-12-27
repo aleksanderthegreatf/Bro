@@ -1,0 +1,329 @@
+"""Bro's web-search agent: wraps the char transformer with tool markers.
+
+The model was trained on lessons showing this exact format:
+
+    Q: <question>
+    A: [WIKI: <query>]
+    [WIKI_RESULT]: <fact>
+    A: <final answer>
+
+Supported tools: [WIKI:], [WIKIDATA:], [YOUTUBE:], [PHYS:] (phys.org),
+[SEARCH:] (general web via DuckDuckGo Lite). The agent parses the marker,
+runs the search, feeds the result back, and lets the model answer.
+"""
+import argparse
+import json
+import re
+import sys
+import urllib.parse
+import urllib.request
+
+import numpy as np
+
+from .network import Transformer
+from .tokenizer import CharTokenizer
+
+USER_AGENT = "Mozilla/5.0 (compatible; bro-agent/1.0)"
+MARKER_RE = re.compile(r"\[(WIKI|WIKIDATA|YOUTUBE|PHYS|SEARCH):\s*([^\]]+)\]")
+
+
+def _get(url, timeout=12, data=None, headers=None):
+    request = urllib.request.Request(
+        url, data=data,
+        headers={"User-Agent": USER_AGENT, "Accept-Language": "en",
+                 **(headers or {})})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
+def _get_json(url, timeout=12, data=None, headers=None):
+    return json.loads(_get(url, timeout=timeout, data=data, headers=headers))
+
+
+def wiki_search(query):
+    """Wikipedia: full-text search, then the top page's intro extract."""
+    try:
+        hits = _get_json(
+            "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+                "action": "query", "format": "json", "list": "search",
+                "srsearch": query, "srlimit": "3"}),
+            timeout=10).get("query", {}).get("search", [])
+        if not hits:
+            return "No Wikipedia results found."
+        title = hits[0]["title"]
+        pages = _get_json(
+            "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+                "action": "query", "format": "json", "prop": "extracts",
+                "exintro": "1", "explaintext": "1", "exsentences": "3",
+                "titles": title, "redirects": "1"}),
+            timeout=10).get("query", {}).get("pages", {})
+        for page in pages.values():
+            extract = page.get("extract")
+            if extract:
+                return f"{title}: {extract.strip()}"
+        snippet = re.sub(r"<[^>]+>", "", hits[0].get("snippet", "")).strip()
+        return f"{title}: {snippet}" if snippet else "No Wikipedia summary found."
+    except Exception as exc:
+        return f"Wikipedia lookup failed: {exc}"
+
+
+WIKIDATA_PROPS = {
+    "P1082": "population", "P2044": "elevation", "P2043": "length",
+    "P36": "capital", "P17": "country", "P569": "date of birth",
+    "P570": "date of death", "P50": "author", "P571": "founded",
+    "P577": "publication date", "P170": "creator", "P57": "director",
+}
+
+
+def wikidata_search(query):
+    """Wikidata: structured facts - exact numbers for measurements, dates."""
+    try:
+        found = _get_json(
+            "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode({
+                "action": "wbsearchentities", "search": query,
+                "language": "en", "limit": 1, "format": "json"}),
+            timeout=10).get("search", [])
+        if not found:
+            return "No Wikidata results found."
+        entity = found[0]
+        claims = _get_json(
+            "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode({
+                "action": "wbgetentities", "ids": entity["id"],
+                "props": "claims", "languages": "en", "format": "json"}),
+            timeout=10).get("entities", {}).get(entity["id"], {}).get(
+            "claims", {})
+    except Exception as exc:
+        return f"Wikidata lookup failed: {exc}"
+    names, refs = [], []
+    for prop_id, label in WIKIDATA_PROPS.items():
+        for snak in claims.get(prop_id, [])[:1]:
+            value = snak.get("mainsnak", {}).get("datavalue", {}).get("value")
+            if isinstance(value, dict):
+                if "amount" in value:
+                    names.append(f"{label}: {value['amount'].lstrip('+')}")
+                elif "time" in value:
+                    names.append(f"{label}: {value['time'][:5].lstrip('+')}")
+                elif "id" in value:
+                    refs.append(value["id"])
+                    names.append(f"{label}: (value {value['id']})")
+    if not names:
+        return "No Wikidata facts found."
+    text = "; ".join(names[:8])
+    if refs:
+        try:
+            labels = _get_json(
+                "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode({
+                    "action": "wbgetentities", "ids": "|".join(refs[:8]),
+                    "props": "labels", "languages": "en", "format": "json"}),
+                timeout=10).get("entities", {})
+            for qid, ent in labels.items():
+                name = ent.get("labels", {}).get("en", {}).get("value")
+                if name:
+                    text = text.replace(f"(value {qid})", name)
+        except Exception:
+            pass
+    return f"{entity.get('label', entity['id'])}: {text}"
+
+
+def youtube_search(query):
+    """YouTube via its public web-client endpoint - fresh-news signal."""
+    body = json.dumps({
+        "context": {"client": {"clientName": "WEB",
+                               "clientVersion": "2.20240101.00.00",
+                               "hl": "en", "gl": "US"}},
+        "query": query,
+    }).encode("utf-8")
+    try:
+        data = _get_json(
+            "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+            timeout=12, data=body,
+            headers={"Content-Type": "application/json"})
+    except Exception:
+        return "No YouTube results found."
+
+    def walk(node, videos):
+        if isinstance(node, dict):
+            if "videoRenderer" in node:
+                video = node["videoRenderer"]
+                title = "".join(run.get("text", "") for run in
+                                video.get("title", {}).get("runs", []))
+                video_id = video.get("videoId", "")
+                if video_id and title:
+                    videos.append(f"{title} (youtube.com/watch?v={video_id})")
+                return
+            for value in node.values():
+                walk(value, videos)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, videos)
+
+    videos: list = []
+    walk(data.get("contents", {}), videos)
+    if not videos:
+        return "No YouTube results found."
+    return "Latest on YouTube: " + "; ".join(videos[:3])
+
+
+def phys_search(query):
+    """Phys.org science news search (direct scrape, search-engine fallback)."""
+    try:
+        page = _get("https://phys.org/search/?search="
+                    + urllib.parse.quote(query), timeout=12,
+                    headers={"User-Agent":
+                             "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) "
+                             "Gecko/20100101 Firefox/130.0",
+                             "Accept": "text/html,application/xhtml+xml",
+                             "Referer": "https://phys.org/"})
+    except Exception:
+        page = ""
+    results = []
+    seen = set()
+    for match in re.finditer(
+            r'<a[^>]+href="(/news/[^"]+)"[^>]*>(.*?)</a>', page, flags=re.S):
+        title = re.sub(r"<[^>]+>", "", match.group(2)).strip()
+        title = re.sub(r"\s+", " ", title)
+        path = match.group(1).split("?")[0].rstrip("/")
+        if not title or len(title) < 15 or path in seen:
+            continue
+        seen.add(path)
+        results.append(f"{title} (phys.org{path})")
+        if len(results) >= 3:
+            break
+    if not results:
+        try:
+            rss = _get(
+                "https://news.google.com/rss/search?q="
+                + urllib.parse.quote(f"site:phys.org {query}")
+                + "&hl=en-GB&gl=GB&ceid=GB:en", timeout=12)
+            for title in re.findall(r"<item><title>(.*?)</title>", rss):
+                title = title.replace(" - Phys.Org", "").replace(
+                    " - Phys.org", "").strip()
+                if len(title) < 15:
+                    continue
+                results.append(title)
+                if len(results) >= 3:
+                    break
+        except Exception:
+            pass
+    if not results:
+        return "No Phys.org results found."
+    return "Phys.org science news: " + "; ".join(results)
+
+
+def web_search(query):
+    """General web search via DuckDuckGo Lite, Wikipedia as fallback."""
+    try:
+        page = _get("https://lite.duckduckgo.com/lite/?q="
+                    + urllib.parse.quote(query), timeout=12)
+    except Exception:
+        page = ""
+    results, seen = [], set()
+    for match in re.finditer(
+            r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', page, flags=re.S):
+        url = urllib.parse.unquote(match.group(1))
+        title = re.sub(r"<[^>]+>", "", match.group(2)).strip()
+        if url.startswith("//duckduckgo.com/l/?uddg="):
+            url = urllib.parse.unquote(
+                url.split("uddg=")[1].split("&")[0])
+        if not url.startswith(("http://", "https://")):
+            continue
+        if "duckduckgo.com" in url or url in seen or not title:
+            continue
+        seen.add(url)
+        results.append(f"{title} ({url})")
+        if len(results) >= 3:
+            break
+    if not results:
+        return wiki_search(query)
+    return "Web results: " + "; ".join(results)
+
+
+TOOLS = {
+    "WIKI": wiki_search,
+    "WIKIDATA": wikidata_search,
+    "YOUTUBE": youtube_search,
+    "PHYS": phys_search,
+    "SEARCH": web_search,
+}
+
+SYSTEM = "System: You can search the web.\n"
+
+
+def generate(model, tokenizer, prompt, n_chars=140, temperature=0.8,
+             top_k=20, rng=None):
+    rng = rng if rng is not None else np.random.default_rng(0)
+    context = model.config.context
+    ids = tokenizer.encode(prompt) or tokenizer.encode("\n")
+    ids = ids[-context:]
+    out = list(ids)
+    for _ in range(n_chars):
+        window = np.array(out[-context:], dtype=np.int64)[None, :]
+        logits = model.forward(window)
+        logits = logits[0, -1] / max(temperature, 1e-6)
+        if top_k and top_k < len(logits):
+            cutoff = np.sort(logits)[-top_k]
+            logits = np.where(logits < cutoff, -1e9, logits)
+        probs = np.exp(logits - logits.max())
+        probs /= probs.sum()
+        out.append(int(rng.choice(len(probs), p=probs)))
+    return tokenizer.decode(out[len(ids):])
+
+
+def ask(model, tokenizer, question, max_tool_calls=3, temperature=0.8,
+        top_k=20, rng=None):
+    conversation = SYSTEM + f"Q: {question}\nA: "
+    context = model.config.context
+    used_tools = 0
+    for _ in range(max_tool_calls + 1):
+        completion = generate(model, tokenizer, conversation[-context:],
+                              n_chars=140, temperature=temperature,
+                              top_k=top_k, rng=rng)
+        match = MARKER_RE.search(completion)
+        if match and used_tools < max_tool_calls:
+            name, query = match.group(1), match.group(2).strip()
+            result = TOOLS[name](query)[:220]
+            conversation += (f"[{name}: {query}]\n[{name}_RESULT]: {result}\nA: ")
+            used_tools += 1
+            continue
+        answer = completion.split("\nQ:")[0].strip()
+        return answer if answer else "I could not form an answer."
+    return conversation.split("\nA: ")[-1].strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Bro: chat with the model; it can search Wikipedia, "
+                    "Wikidata, YouTube, Phys.org and the web")
+    parser.add_argument("--ckpt", default="checkpoints/bro_v1")
+    parser.add_argument("question", nargs="*", help="one question, or none for chat mode")
+    parser.add_argument("--temperature", type=float, default=0.8)
+    parser.add_argument("--top-k", type=int, default=20)
+    parser.add_argument("--max-tool-calls", type=int, default=3)
+    args = parser.parse_args()
+    model, tokenizer = Transformer.load(args.ckpt)
+    rng = np.random.default_rng()
+    if args.question:
+        print(ask(model, tokenizer, " ".join(args.question),
+                  max_tool_calls=args.max_tool_calls,
+                  temperature=args.temperature, top_k=args.top_k, rng=rng))
+        return
+    print("Bro ready. Type a question, or 'exit' to quit.")
+    while True:
+        try:
+            question = input("you> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not question or question.lower() in ("exit", "quit"):
+            break
+        try:
+            print("bro>", ask(model, tokenizer, question,
+                              max_tool_calls=args.max_tool_calls,
+                              temperature=args.temperature,
+                              top_k=args.top_k, rng=rng))
+        except Exception as exc:
+            print(f"bro> error: {exc}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
