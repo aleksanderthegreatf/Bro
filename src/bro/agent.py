@@ -270,13 +270,13 @@ def generate(model, tokenizer, prompt, n_chars=140, temperature=0.8,
 
 
 def ask(model, tokenizer, question, max_tool_calls=3, temperature=0.8,
-        top_k=20, rng=None):
-    conversation = SYSTEM + f"Q: {question}\nA: "
+        top_k=20, rng=None, prior_turns="", max_new_chars=140):
+    conversation = (SYSTEM + prior_turns + f"Q: {question}\nA: ")
     context = model.config.context
     used_tools = 0
     for _ in range(max_tool_calls + 1):
         completion = generate(model, tokenizer, conversation[-context:],
-                              n_chars=140, temperature=temperature,
+                              n_chars=max_new_chars, temperature=temperature,
                               top_k=top_k, rng=rng)
         match = MARKER_RE.search(completion)
         if match and used_tools < max_tool_calls:

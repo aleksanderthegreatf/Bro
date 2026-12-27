@@ -25,22 +25,15 @@ CKPT = os.environ.get("CKPT", "checkpoints/bro_v1")
 
 def download_live_checkpoint():
     """Fetch bro_v1.json + bro_v1.part000 from the `training` release."""
-    try:
-        payload = json.loads(urllib.request.urlopen(
-            f"https://api.github.com/repos/{REPO}/releases/tags/training",
-            timeout=30).read().decode())
-        assets = {a["name"]: a["browser_download_url"]
-                  for a in payload.get("assets", [])}
-        if "bro_v1.json" not in assets or "bro_v1.part000" not in assets:
+    for name in ("bro_v1.json", "bro_v1.part000"):
+        try:
+            urllib.request.urlretrieve(
+                f"https://github.com/{REPO}/releases/download/training/{name}",
+                f"{CKPT}.{name.split('.', 1)[1]}")
+        except Exception as exc:
+            print(f"checkpoint download failed ({name}):", exc)
             return False
-        os.makedirs(os.path.dirname(CKPT) or ".", exist_ok=True)
-        for name in ("bro_v1.json", "bro_v1.part000"):
-            urllib.request.urlretrieve(assets[name],
-                                       f"{CKPT}.{name.split('.', 1)[1]}")
-        return True
-    except Exception as exc:
-        print("checkpoint download failed:", exc)
-        return False
+    return True
 
 
 def load_model():
@@ -64,6 +57,18 @@ def load_model():
 
 
 model, tok = load_model()
+
+HISTORY_LIMIT = 100_000
+MAX_BODY_BYTES = 1_048_576
+MAX_REPLY_CHARS = int(os.environ.get("MAX_REPLY_CHARS", "140"))
+_turns = []
+
+
+def build_prompt(user_msg):
+    _turns.append(f"Q: {user_msg}\nA: ")
+    while sum(len(t) for t in _turns) > HISTORY_LIMIT and len(_turns) > 1:
+        _turns.pop(0)
+    return "".join(_turns[:-1])
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -124,10 +129,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "use POST /chat"})
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if length > 16384:
+            if length > MAX_BODY_BYTES:
                 return self._send(413, {"error": "message too large"})
             message = json.loads(self.rfile.read(length)).get("message", "")
-            reply = ask(model, tok, str(message), max_tool_calls=2)
+            message = str(message)
+            reply = ask(model, tok, message, max_tool_calls=2,
+                        max_new_chars=MAX_REPLY_CHARS,
+                        prior_turns=build_prompt(message))
+            _turns.append(f"{reply}\n")
             self._send(200, {"reply": reply})
         except Exception as exc:
             self._send(500, {"error": str(exc)})
