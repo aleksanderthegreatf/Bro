@@ -25,6 +25,7 @@ CKPT = os.environ.get("CKPT", "checkpoints/bro_v1")
 
 def download_live_checkpoint():
     """Fetch bro_v1.json + bro_v1.part000 from the `training` release."""
+    os.makedirs(os.path.dirname(CKPT) or ".", exist_ok=True)
     for name in ("bro_v1.json", "bro_v1.part000"):
         try:
             urllib.request.urlretrieve(
