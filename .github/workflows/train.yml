@@ -1,0 +1,106 @@
+name: Bro training
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "Training steps this chunk"
+        default: "700"
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: Train one chunk, commit, chain the next
+        run: |
+          set -e
+          STEPS="${{ github.event.inputs.steps || '700' }}"
+          TARGET=1000000
+          DONE=$(python3 -c "import json;print(json.load(open('checkpoints/bro_v1.json')).get('steps_done',0))" 2>/dev/null || echo 0)
+          START=$DONE
+          echo "Bro training progress at start: $DONE / $TARGET steps"
+
+          if [ "$DONE" -lt "$TARGET" ]; then
+            if [ $((DONE + STEPS)) -gt $TARGET ]; then STEPS=$((TARGET - DONE)); echo "Clamping to $STEPS steps to finish at exactly $TARGET"; fi
+            PYTHONPATH=src python3 -m bro.train \
+              --corpus 'corpus/part*.txt' \
+              --out checkpoints/bro_v1 \
+              --steps "$STEPS" \
+              --batch-size 4 \
+              --lr 3e-4 \
+              --log-every 50
+
+            git config user.name "bro-training-bot"
+            git config user.email "actions@users.noreply.github.com"
+            git add checkpoints/bro_v1.json
+            git commit -m "Bro training: $((DONE + STEPS)) / $TARGET steps"
+            git pull --rebase origin main || true
+            git push origin main
+            echo "committed state at $((DONE + STEPS)) steps"
+
+            if [ $((DONE / 100000)) -lt $(( (DONE + STEPS) / 100000 )) ]; then
+              git add checkpoints/bro_v1.json checkpoints/bro_v1.part000
+              git commit -m "Bro milestone snapshot: $((DONE + STEPS)) / $TARGET steps"
+              git push origin main
+              echo "milestone model committed to git at $((DONE + STEPS)) steps"
+            fi
+          else
+            echo "BRO TRAINING COMPLETE at $DONE / $TARGET steps"
+          fi
+
+          # keep the live checkpoint as a release asset (repo would bloat if
+          # the 40MB model were committed every chunk)
+          TOKEN="${{ github.token }}"
+          REPO="${{ github.repository }}"
+          TAG="training"
+          REL=$(curl -s -H "Authorization: Bearer $TOKEN" \
+            "https://api.github.com/repos/$REPO/releases/tags/$TAG")
+          REL_ID=$(echo "$REL" | python3 -c "import json,sys;print(json.load(sys.stdin).get('id',''))")
+          if [ -z "$REL_ID" ]; then
+            REL_ID=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/$REPO/releases" \
+              -d "{\"tag_name\":\"$TAG\",\"name\":\"Bro live checkpoint\"}" \
+              | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
+          fi
+          for ASSET_NAME in bro_v1.json bro_v1.part000; do
+            ASSET_ID=$(echo "$REL" | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+name='$ASSET_NAME'
+print(next((a['id'] for a in d.get('assets',[]) if a['name']==name),''))")
+            if [ -n "$ASSET_ID" ]; then
+              curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+                "https://api.github.com/repos/$REPO/releases/assets/$ASSET_ID"
+            fi
+            curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@checkpoints/$ASSET_NAME" \
+              "https://uploads.github.com/repos/$REPO/releases/$REL_ID/assets?name=$ASSET_NAME" > /dev/null
+          done
+          echo "checkpoint uploaded as release assets"
+
+          # wait 5 minutes, then chain the next chunk
+          if [ "$DONE" -lt "$TARGET" ]; then
+            NEW_DONE=$((DONE + STEPS))
+            if [ "$NEW_DONE" -lt "$TARGET" ]; then
+              echo "waiting 5 minutes before next chunk..."
+              sleep 300
+              curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/$REPO/actions/workflows/train.yml/dispatches" \
+                -d '{"ref":"main"}'
+              echo "next chunk dispatched"
+            fi
+          fi
