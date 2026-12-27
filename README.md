@@ -22,6 +22,16 @@ PYTHONPATH=src python3 -m bro.agent "who wrote Hamlet?"
 PYTHONPATH=src python3 -m bro.agent            # chat mode
 ```
 
+## Web chat (Render)
+
+`serve.py` serves a chat UI at `/` and a JSON API at `POST /chat`. On boot it
+downloads the live checkpoint from the `training` release (falls back to a
+fresh model if none exists yet).
+
+- **Build command:** `pip install numpy`
+- **Start command:** `python serve.py`
+- Runtime: Python 3.12, port from `PORT` env var
+
 ## Training
 
 The chain ignites daily at 7pm Sydney (cron `0 8 * * *`) and each run trains
