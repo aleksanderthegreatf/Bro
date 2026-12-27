@@ -1,12 +1,20 @@
 name: Bro training
 
 on:
+  schedule:
+    # 6pm Sydney (AEDT, UTC+11). Ignites the chain daily; skips itself while
+    # the chain is already alive, and re-ignites it if it ever dies.
+    - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       steps:
         description: "Training steps this chunk"
         default: "700"
         type: string
+
+concurrency:
+  group: bro-training
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -22,7 +30,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy
+      - name: Skip scheduled trigger if the chain is already alive
+        if: ${{ github.event_name == 'schedule' }}
+        run: |
+          SKIP=$(curl -s -H "Authorization: Bearer ${{ github.token }}" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/train.yml/runs?per_page=10" \
+            | python3 -c "import json,sys;from datetime import datetime,timezone,timedelta;rid=int('${{ github.run_id }}');runs=[r for r in json.load(sys.stdin).get('workflow_runs',[]) if r['id']!=rid];alive=any(r['status'] in ('in_progress','queued','waiting') for r in runs);recent=bool(runs) and runs[0].get('run_completed_at') is not None and runs[0].get('conclusion') in ('success','failure') and (datetime.now(timezone.utc)-datetime.strptime(runs[0]['run_completed_at'],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc))<timedelta(hours=1);print('skip' if (alive or recent) else 'go')")
+          echo "SKIP=$SKIP" >> "$GITHUB_ENV"
+          if [ "$SKIP" = "skip" ]; then
+            echo "Bro chain already active or just ran - skipping scheduled trigger"
+          fi
       - name: Train one chunk, commit, chain the next
+        if: ${{ github.event_name != 'schedule' || env.SKIP != 'skip' }}
         run: |
           set -e
           STEPS="${{ github.event.inputs.steps || '700' }}"
@@ -59,8 +78,6 @@ jobs:
             echo "BRO TRAINING COMPLETE at $DONE / $TARGET steps"
           fi
 
-          # keep the live checkpoint as a release asset (repo would bloat if
-          # the 40MB model were committed every chunk)
           TOKEN="${{ github.token }}"
           REPO="${{ github.repository }}"
           TAG="training"
@@ -75,11 +92,7 @@ jobs:
               | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
           fi
           for ASSET_NAME in bro_v1.json bro_v1.part000; do
-            ASSET_ID=$(echo "$REL" | python3 -c "
-import json,sys
-d=json.load(sys.stdin)
-name='$ASSET_NAME'
-print(next((a['id'] for a in d.get('assets',[]) if a['name']==name),''))")
+            ASSET_ID=$(echo "$REL" | python3 -c "import json,sys;d=json.load(sys.stdin);print(next((a['id'] for a in d.get('assets',[]) if a['name']=='$ASSET_NAME'),''))")
             if [ -n "$ASSET_ID" ]; then
               curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
                 "https://api.github.com/repos/$REPO/releases/assets/$ASSET_ID"
@@ -91,16 +104,15 @@ print(next((a['id'] for a in d.get('assets',[]) if a['name']==name),''))")
           done
           echo "checkpoint uploaded as release assets"
 
-          # wait 5 minutes, then chain the next chunk
-          if [ "$DONE" -lt "$TARGET" ]; then
-            NEW_DONE=$((DONE + STEPS))
-            if [ "$NEW_DONE" -lt "$TARGET" ]; then
-              echo "waiting 5 minutes before next chunk..."
-              sleep 300
-              curl -s -X POST -H "Authorization: Bearer $TOKEN" \
-                -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/$REPO/actions/workflows/train.yml/dispatches" \
-                -d '{"ref":"main"}'
-              echo "next chunk dispatched"
-            fi
+          NEW_DONE=$((DONE + STEPS))
+          if [ "$NEW_DONE" -lt "$TARGET" ]; then
+            echo "waiting 5 minutes before next chunk..."
+            sleep 300
+            curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/actions/workflows/train.yml/dispatches" \
+              -d '{"ref":"main"}'
+            echo "next chunk dispatched"
+          else
+            echo "target reached - chain ends here at exactly $TARGET steps"
           fi
