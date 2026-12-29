@@ -12,6 +12,7 @@ Supported tools: [WIKI:], [WIKIDATA:], [YOUTUBE:], [PHYS:] (phys.org),
 runs the search, feeds the result back, and lets the model answer.
 """
 import argparse
+import html
 import json
 import re
 import sys
@@ -75,6 +76,35 @@ WIKIDATA_PROPS = {
 }
 
 
+def _best_snak(snak_list):
+    """Pick the best claim: preferred rank over normal, never deprecated;
+    among equals, the most recent point-in-time qualifier wins (so London's
+    population is today's, not Rome's)."""
+    ranked = [s for s in snak_list if s.get("rank") != "deprecated"]
+    if not ranked:
+        return None
+    preferred = [s for s in ranked if s.get("rank") == "preferred"]
+    pool = preferred or ranked
+
+    def point_in_time(snak):
+        try:
+            return snak["qualifiers"]["P585"][0]["datavalue"]["value"]["time"]
+        except (KeyError, IndexError, TypeError):
+            return ""
+
+    return max(pool, key=point_in_time)
+
+
+def _render_time(value):
+    t = value.get("time", "")
+    precision = value.get("precision", 9)
+    if precision >= 11 and len(t) >= 11:
+        return t[1:11]
+    if precision >= 10 and len(t) >= 8:
+        return t[1:8]
+    return t[1:5]
+
+
 def wikidata_search(query):
     """Wikidata: structured facts - exact numbers for measurements, dates."""
     try:
@@ -96,16 +126,18 @@ def wikidata_search(query):
         return f"Wikidata lookup failed: {exc}"
     names, refs = [], []
     for prop_id, label in WIKIDATA_PROPS.items():
-        for snak in claims.get(prop_id, [])[:1]:
-            value = snak.get("mainsnak", {}).get("datavalue", {}).get("value")
-            if isinstance(value, dict):
-                if "amount" in value:
-                    names.append(f"{label}: {value['amount'].lstrip('+')}")
-                elif "time" in value:
-                    names.append(f"{label}: {value['time'][:5].lstrip('+')}")
-                elif "id" in value:
-                    refs.append(value["id"])
-                    names.append(f"{label}: (value {value['id']})")
+        snak = _best_snak(claims.get(prop_id, []))
+        if snak is None:
+            continue
+        value = snak.get("mainsnak", {}).get("datavalue", {}).get("value")
+        if isinstance(value, dict):
+            if "amount" in value:
+                names.append(f"{label}: {value['amount'].lstrip('+')}")
+            elif "time" in value:
+                names.append(f"{label}: {_render_time(value)}")
+            elif "id" in value:
+                refs.append(value["id"])
+                names.append(f"{label}: (value {value['id']})")
     if not names:
         return "No Wikidata facts found."
     text = "; ".join(names[:8])
@@ -164,47 +196,61 @@ def youtube_search(query):
     return "Latest on YouTube: " + "; ".join(videos[:3])
 
 
+PHYS_BOILERPLATE = re.compile(
+    r"news and articles on science|phys\.org$|^home\b|^search results",
+    re.IGNORECASE)
+
+
+def _clean_phys_title(title):
+    title = html.unescape(re.sub(r"<[^>]+>", "", title))
+    title = re.sub(r"\s+", " ", title)
+    title = re.sub(r"\s*-\s*Phys\.?[Oo]rg\.?\s*$", "", title).strip(" -|")
+    return title
+
+
 def phys_search(query):
-    """Phys.org science news search (direct scrape, search-engine fallback)."""
-    try:
-        page = _get("https://phys.org/search/?search="
-                    + urllib.parse.quote(query), timeout=12,
-                    headers={"User-Agent":
-                             "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) "
-                             "Gecko/20100101 Firefox/130.0",
-                             "Accept": "text/html,application/xhtml+xml",
-                             "Referer": "https://phys.org/"})
-    except Exception:
-        page = ""
+    """Phys.org science news: Google News RSS (reliable) first, direct
+    scrape of phys.org's own search as fallback."""
     results = []
-    seen = set()
-    for match in re.finditer(
-            r'<a[^>]+href="(/news/[^"]+)"[^>]*>(.*?)</a>', page, flags=re.S):
-        title = re.sub(r"<[^>]+>", "", match.group(2)).strip()
-        title = re.sub(r"\s+", " ", title)
-        path = match.group(1).split("?")[0].rstrip("/")
-        if not title or len(title) < 15 or path in seen:
-            continue
-        seen.add(path)
-        results.append(f"{title} (phys.org{path})")
-        if len(results) >= 3:
-            break
+    try:
+        rss = _get(
+            "https://news.google.com/rss/search?q="
+            + urllib.parse.quote(f"site:phys.org {query}")
+            + "&hl=en-GB&gl=GB&ceid=GB:en", timeout=12)
+        for title in re.findall(r"<item><title>(.*?)</title>", rss):
+            title = _clean_phys_title(title)
+            if len(title) < 25 or PHYS_BOILERPLATE.search(title):
+                continue
+            if title not in results:
+                results.append(title)
+            if len(results) >= 3:
+                break
+    except Exception:
+        pass
     if not results:
         try:
-            rss = _get(
-                "https://news.google.com/rss/search?q="
-                + urllib.parse.quote(f"site:phys.org {query}")
-                + "&hl=en-GB&gl=GB&ceid=GB:en", timeout=12)
-            for title in re.findall(r"<item><title>(.*?)</title>", rss):
-                title = title.replace(" - Phys.Org", "").replace(
-                    " - Phys.org", "").strip()
-                if len(title) < 15:
-                    continue
-                results.append(title)
-                if len(results) >= 3:
-                    break
+            page = _get("https://phys.org/search/?search="
+                        + urllib.parse.quote(query), timeout=12,
+                        headers={"User-Agent":
+                                 "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) "
+                                 "Gecko/20100101 Firefox/130.0",
+                                 "Accept": "text/html,application/xhtml+xml",
+                                 "Referer": "https://phys.org/"})
         except Exception:
-            pass
+            page = ""
+        seen = set()
+        for match in re.finditer(
+                r'<a[^>]+href="(/news/[^"]+)"[^>]*>(.*?)</a>', page,
+                flags=re.S):
+            title = _clean_phys_title(match.group(2))
+            path = match.group(1).split("?")[0].rstrip("/")
+            if (len(title) < 25 or path in seen
+                    or PHYS_BOILERPLATE.search(title)):
+                continue
+            seen.add(path)
+            results.append(f"{title} (phys.org{path})")
+            if len(results) >= 3:
+                break
     if not results:
         return "No Phys.org results found."
     return "Phys.org science news: " + "; ".join(results)
