@@ -2,9 +2,9 @@ name: Bro training
 
 on:
   schedule:
-    # 7pm Sydney (AEDT, UTC+11). Ignites the chain daily; skips itself while
+    # 12pm Sydney (AEDT, UTC+11). Ignites the chain daily; skips itself while
     # the chain is already alive, and re-ignites it if it ever dies.
-    - cron: "0 8 * * *"
+    - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
       steps:
