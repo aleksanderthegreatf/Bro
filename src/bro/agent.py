@@ -16,6 +16,7 @@ import html
 import json
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -105,23 +106,48 @@ def _render_time(value):
     return t[1:5]
 
 
+def _wd_api(params, attempts=2):
+    """Wikidata API call with retry - a throttled empty response is not an answer."""
+    last_exc = None
+    for attempt in range(attempts):
+        try:
+            return _get_json(
+                "https://www.wikidata.org/w/api.php?"
+                + urllib.parse.urlencode(dict(params, format="json")),
+                timeout=10)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < attempts - 1:
+                time.sleep(1)
+    raise last_exc
+
+
 def wikidata_search(query):
     """Wikidata: structured facts - exact numbers for measurements, dates."""
-    try:
-        found = _get_json(
-            "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode({
+    found = []
+    lookup_error = None
+    for attempt in range(2):
+        try:
+            found = _wd_api({
                 "action": "wbsearchentities", "search": query,
-                "language": "en", "limit": 1, "format": "json"}),
-            timeout=10).get("search", [])
-        if not found:
-            return "No Wikidata results found."
-        entity = found[0]
-        claims = _get_json(
-            "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode({
-                "action": "wbgetentities", "ids": entity["id"],
-                "props": "claims", "languages": "en", "format": "json"}),
-            timeout=10).get("entities", {}).get(entity["id"], {}).get(
-            "claims", {})
+                "language": "en", "limit": 1}).get("search", [])
+        except Exception as exc:
+            lookup_error = exc
+            found = []
+        if found:
+            break
+        if attempt == 0:
+            time.sleep(1)
+    if not found:
+        if lookup_error is not None:
+            return f"Wikidata lookup failed: {lookup_error}"
+        return "No Wikidata results found."
+    entity = found[0]
+    try:
+        claims = _wd_api({
+            "action": "wbgetentities", "ids": entity["id"],
+            "props": "claims", "languages": "en"}).get(
+            "entities", {}).get(entity["id"], {}).get("claims", {})
     except Exception as exc:
         return f"Wikidata lookup failed: {exc}"
     names, refs = [], []
