@@ -106,8 +106,9 @@ def _render_time(value):
     return t[1:5]
 
 
-def _wd_api(params, attempts=2):
-    """Wikidata API call with retry - a throttled empty response is not an answer."""
+def _wd_api(params, attempts=3):
+    """Wikidata API call with retry - throttled responses back off
+    exponentially and honour Retry-After instead of failing the lookup."""
     last_exc = None
     for attempt in range(attempts):
         try:
@@ -118,7 +119,14 @@ def _wd_api(params, attempts=2):
         except Exception as exc:
             last_exc = exc
             if attempt < attempts - 1:
-                time.sleep(1)
+                wait = min(2.0 ** attempt, 10.0)
+                headers = getattr(exc, "headers", None)
+                if headers is not None:
+                    try:
+                        wait = max(wait, float(headers.get("Retry-After", 0)))
+                    except (TypeError, ValueError):
+                        pass
+                time.sleep(wait)
     raise last_exc
 
 

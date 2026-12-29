@@ -6,11 +6,13 @@ Every pass hits the real web and asserts both reachability and answer
 quality for all five tools. Exits non-zero on any failure.
 """
 import sys
+import time
 
 from bro.agent import phys_search, web_search, wiki_search, wikidata_search, youtube_search
 
 
 def check(name, fn):
+    time.sleep(0.5)
     try:
         out = fn()
         print(f"  {name:22}: {out[:90]}")
