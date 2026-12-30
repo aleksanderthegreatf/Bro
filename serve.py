@@ -3,6 +3,7 @@
 On boot it downloads the live checkpoint from the repo's `training` release
 (public, no token needed). If that is unavailable it serves a fresh model.
 """
+import gc
 import json
 import os
 import sys
@@ -25,6 +26,7 @@ from bro.tokenizer import CharTokenizer
 
 REPO = os.environ.get("BRO_REPO", "aleksanderthegreatf/Bro")
 CKPT = os.environ.get("CKPT", "checkpoints/bro_v1")
+SERVE_CTX = int(os.environ.get("BRO_SERVE_CTX", "256"))
 
 
 def download_live_checkpoint():
@@ -45,8 +47,9 @@ def load_model():
     if (os.path.exists(CKPT + ".json") and os.path.exists(CKPT + ".part000")) \
             or download_live_checkpoint():
         try:
-            model, tok = Transformer.load(CKPT)
-            print(f"loaded checkpoint from {CKPT}")
+            model, tok = Transformer.load(CKPT, context=min(SERVE_CTX, 512))
+            gc.collect()
+            print(f"loaded checkpoint from {CKPT} (context {model.config.context})")
             return model, tok
         except Exception as exc:
             print("checkpoint load failed:", exc)
@@ -56,8 +59,9 @@ def load_model():
              ".,!?;:'\"()-\n")
     from bro.network import Config, Transformer as T
     model = T(Config(vocab_size=len(tok), d_model=320, n_layers=8,
-                     n_heads=8, context=512, use_pos=True),
+                     n_heads=8, context=min(SERVE_CTX, 512), use_pos=True),
               rng=np.random.default_rng(0))
+    gc.collect()
     return model, tok
 
 
