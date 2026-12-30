@@ -29,13 +29,22 @@ USER_AGENT = "Mozilla/5.0 (compatible; bro-agent/1.0)"
 MARKER_RE = re.compile(r"\[(WIKI|WIKIDATA|YOUTUBE|PHYS|SEARCH):\s*([^\]]+)\]")
 
 
-def _get(url, timeout=12, data=None, headers=None):
-    request = urllib.request.Request(
-        url, data=data,
-        headers={"User-Agent": USER_AGENT, "Accept-Language": "en",
-                 **(headers or {})})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read().decode("utf-8", errors="replace")
+def _get(url, timeout=12, data=None, headers=None, attempts=3):
+    """HTTP GET with retry - one dropped connection is not an answer."""
+    base_headers = {"User-Agent": USER_AGENT, "Accept-Language": "en",
+                    **(headers or {})}
+    last_exc = None
+    for attempt in range(attempts):
+        request = urllib.request.Request(url, data=data,
+                                         headers=base_headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except Exception as exc:
+            last_exc = exc
+            if attempt < attempts - 1:
+                time.sleep(1 + attempt)
+    raise last_exc
 
 
 def _get_json(url, timeout=12, data=None, headers=None):
@@ -251,7 +260,7 @@ def phys_search(query):
             "https://news.google.com/rss/search?q="
             + urllib.parse.quote(f"site:phys.org {query}")
             + "&hl=en-GB&gl=GB&ceid=GB:en", timeout=12)
-        for title in re.findall(r"<item><title>(.*?)</title>", rss):
+        for title in re.findall(r"<item>\s*<title>(.*?)</title>", rss):
             title = _clean_phys_title(title)
             if len(title) < 25 or PHYS_BOILERPLATE.search(title):
                 continue
