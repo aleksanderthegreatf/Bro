@@ -7,6 +7,7 @@ import gc
 import json
 import os
 import sys
+import time
 import urllib.request
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -69,7 +70,8 @@ model, tok = load_model()
 
 HISTORY_LIMIT = 100_000
 MAX_BODY_BYTES = 1_048_576
-MAX_REPLY_CHARS = int(os.environ.get("MAX_REPLY_CHARS", "140"))
+MAX_REPLY_CHARS = int(os.environ.get("MAX_REPLY_CHARS", "50"))
+REPLY_BUDGET_S = float(os.environ.get("REPLY_BUDGET_S", "18"))
 _turns = []
 
 
@@ -205,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             message = str(message)
             reply = ask(model, tok, message, max_tool_calls=2,
                         max_new_chars=MAX_REPLY_CHARS,
+                        deadline=time.time() + REPLY_BUDGET_S,
                         prior_turns=build_prompt(message))
             _turns.append(f"{reply}\n")
             self._send(200, {"reply": reply})

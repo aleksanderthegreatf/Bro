@@ -339,13 +339,15 @@ SYSTEM = "System: You can search the web.\n"
 
 
 def generate(model, tokenizer, prompt, n_chars=140, temperature=0.8,
-             top_k=20, rng=None):
+             top_k=20, rng=None, deadline=None):
     rng = rng if rng is not None else np.random.default_rng(0)
     context = model.config.context
     ids = tokenizer.encode(prompt) or tokenizer.encode("\n")
     ids = ids[-context:]
     out = list(ids)
     for _ in range(n_chars):
+        if deadline is not None and time.time() > deadline:
+            break
         window = np.array(out[-context:], dtype=np.int64)[None, :]
         logits = model.forward(window)
         logits = logits[0, -1] / max(temperature, 1e-6)
@@ -359,14 +361,17 @@ def generate(model, tokenizer, prompt, n_chars=140, temperature=0.8,
 
 
 def ask(model, tokenizer, question, max_tool_calls=3, temperature=0.8,
-        top_k=20, rng=None, prior_turns="", max_new_chars=140):
+        top_k=20, rng=None, prior_turns="", max_new_chars=140,
+        deadline=None):
     conversation = (SYSTEM + prior_turns + f"Q: {question}\nA: ")
     context = model.config.context
     used_tools = 0
     for _ in range(max_tool_calls + 1):
+        if deadline is not None and time.time() > deadline:
+            break
         completion = generate(model, tokenizer, conversation[-context:],
                               n_chars=max_new_chars, temperature=temperature,
-                              top_k=top_k, rng=rng)
+                              top_k=top_k, rng=rng, deadline=deadline)
         match = MARKER_RE.search(completion)
         if match and used_tools < max_tool_calls:
             name, query = match.group(1), match.group(2).strip()
@@ -376,7 +381,8 @@ def ask(model, tokenizer, question, max_tool_calls=3, temperature=0.8,
             continue
         answer = completion.split("\nQ:")[0].strip()
         return answer if answer else "I could not form an answer."
-    return conversation.split("\nA: ")[-1].strip()
+    fallback = conversation.split("\nA: ")[-1].strip()
+    return fallback if fallback else "I am still thinking - try again in a moment."
 
 
 def main():
