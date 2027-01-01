@@ -6,6 +6,7 @@ On boot it downloads the live checkpoint from the repo's `training` release
 import gc
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -70,6 +71,7 @@ model, tok = load_model()
 
 HISTORY_LIMIT = 100_000
 MAX_BODY_BYTES = 1_048_576
+PING_UA = re.compile(r"cron|uptime|monitor|ping|health", re.IGNORECASE)
 MAX_REPLY_CHARS = int(os.environ.get("MAX_REPLY_CHARS", "50"))
 REPLY_BUDGET_S = float(os.environ.get("REPLY_BUDGET_S", "18"))
 _turns = []
@@ -192,6 +194,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
+        if self.path == "/health" or PING_UA.search(self.headers.get("User-Agent", "")):
+            return self._send(200, "ok", ctype="text/plain")
         if self.path == "/chat":
             return self._send(200, {"status": "ok", "agent": "bro"})
         self._send(200, PAGE, ctype="text/html; charset=utf-8")
